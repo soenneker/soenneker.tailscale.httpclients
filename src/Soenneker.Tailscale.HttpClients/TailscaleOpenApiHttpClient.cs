@@ -16,9 +16,9 @@ public sealed class TailscaleOpenApiHttpClient : ITailscaleOpenApiHttpClient
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _cacheKey = $"{nameof(TailscaleOpenApiHttpClient)}-{Guid.NewGuid():N}";
+    private readonly string _cacheKey = CreateCacheKey();
 
-    private const string _prodBaseUrl = "https://api.tailscale.com/api/v2/";
+    private static readonly Uri _prodBaseAddress = new("https://api.tailscale.com/api/v2/");
 
     public TailscaleOpenApiHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -28,22 +28,33 @@ public sealed class TailscaleOpenApiHttpClient : ITailscaleOpenApiHttpClient
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_cacheKey, (config: _config, baseUrl: _config["Tailscale:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_cacheKey, _config, static config =>
         {
-            var apiKey = state.config.GetStringStrict("Tailscale:ApiKey");
-            string authHeaderName = state.config["Tailscale:AuthHeaderName"] ?? "Authorization";
-            string authHeaderValueTemplate = state.config["Tailscale:AuthHeaderValueTemplate"] ?? "Bearer {token}";
-            string authHeaderValue = authHeaderValueTemplate.Replace("{token}", apiKey, StringComparison.Ordinal);
+            string? baseUrl = config["Tailscale:ClientBaseUrl"];
+            if (baseUrl is not null && (!baseUrl.EndsWith('/') || baseUrl.EndsWith("//", StringComparison.Ordinal)))
+                baseUrl = string.Concat(baseUrl.AsSpan().TrimEnd('/'), "/");
+
+            var apiKey = config.GetStringStrict("Tailscale:ApiKey");
+            string authHeaderName = config["Tailscale:AuthHeaderName"] ?? "Authorization";
+            string? template = config["Tailscale:AuthHeaderValueTemplate"];
+            string authHeaderValue = template is null ? "Bearer " + apiKey : template.Replace("{token}", apiKey, StringComparison.Ordinal);
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri($"{state.baseUrl.TrimEnd('/')}/"),
+                BaseAddress = baseUrl is null ? _prodBaseAddress : new Uri(baseUrl),
                 DefaultRequestHeaders = new Dictionary<string, string>
                 {
                     {authHeaderName, authHeaderValue},
                 }
             };
         }, cancellationToken);
+    }
+
+    private static string CreateCacheKey()
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        Guid.NewGuid().TryWriteBytes(bytes);
+        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
     }
 
     public void Dispose()
